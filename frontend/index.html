@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>e-PTW | Industrial Safety Control</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f5f9;--pn:#ffffff;--ln:#e3e8ef;--tx:#1f2a3c;--mu:#6b778c;--ac:#2f4a7d;--ac2:#25395f}
+*{-webkit-font-smoothing:antialiased}
+body{background:var(--bg);color:var(--tx);font-family:Inter,system-ui,sans-serif}
+.hd{font-weight:600;letter-spacing:-.01em}
+.mono{font-variant-numeric:tabular-nums}
+.pn{background:var(--pn);border:1px solid var(--ln);border-radius:12px;box-shadow:0 1px 2px #1f2a3c0a,0 4px 16px #1f2a3c08}
+.in{width:100%;background:#fff;border:1px solid #d5dce6;border-radius:8px;padding:.55rem .75rem;font-size:.85rem;color:var(--tx);transition:.15s}
+.in:focus{outline:none;border-color:#5b7db8;box-shadow:0 0 0 3px #5b7db826}
+label.l{display:block;font-size:.72rem;font-weight:500;color:var(--mu);margin-bottom:.3rem}
+.btn{font-size:.82rem;font-weight:500;padding:.5rem 1rem;border-radius:8px;border:1px solid #d5dce6;background:#fff;color:var(--tx);transition:.15s}
+.btn:hover{background:#f3f5f9;border-color:#b9c3d3}
+.btn-y{background:var(--ac);color:#fff;border-color:var(--ac)}.btn-y:hover{background:var(--ac2);color:#fff;border-color:var(--ac2)}
+.btn-g{background:#e8f5ee;border-color:#bfe3cd;color:#1b6b43}.btn-g:hover{background:#d8eee2}
+.btn-r{background:#fdecee;border-color:#f3c3ca;color:#a32638}.btn-r:hover{background:#fadde1}
+.tab{font-size:.88rem;font-weight:500;padding:.65rem 1.1rem;color:var(--mu);border-bottom:2px solid transparent;white-space:nowrap}
+.tab:hover{color:var(--tx)}.tab.on{color:var(--ac);border-color:var(--ac)}
+.bd{font-size:.68rem;font-weight:600;padding:.15rem .55rem;border-radius:999px;text-transform:capitalize}
+.s-pending,.s-open{background:#fff4dc;color:#8a5a00}.s-approved,.s-resolved{background:#e4f4eb;color:#1b6b43}
+.s-rejected,.s-revoked{background:#fdecee;color:#a32638}.s-active{background:#dff3f3;color:#0d6b6b}.s-closed{background:#eceff4;color:#52607a}.s-expired{background:#f1e9fb;color:#6b3fa0}.s-in_progress{background:#e5edf9;color:#2f4a7d}
+.card{border:1px solid var(--ln);background:#fff;border-radius:10px;padding:1rem;transition:.15s}.card:hover{border-color:#c5cedd;box-shadow:0 2px 10px #1f2a3c0d}
+.hid{display:none!important}
+#printArea{display:none}
+@media print{
+ body{background:#fff!important;color:#000!important}
+ body>*:not(#printArea){display:none!important}
+ #printArea{display:block!important;font-family:'Times New Roman',serif;font-size:11pt;color:#000}
+ @page{size:A4;margin:14mm}
+}
+.kop{display:flex;align-items:center;gap:14px;border-bottom:4px double #000;padding-bottom:8px;margin-bottom:12px}
+.kop .lg{width:62px;height:62px;border:3px solid #000;display:flex;align-items:center;justify-content:center;font:700 22px Arial}
+#printArea table.d{width:100%;border-collapse:collapse;margin:8px 0}
+#printArea table.d td,#printArea table.d th{border:1px solid #000;padding:5px 8px;vertical-align:top;text-align:left}
+#printArea table.d th{background:#e8e8e8;width:30%}
+.sig{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;text-align:center;margin-top:28px}
+.sig div{height:78px;border-bottom:1px solid #000}
+</style>
+</head>
+<body class="min-h-screen">
+<header class="border-b border-[var(--ln)] bg-white">
+ <div class="max-w-7xl mx-auto px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+  <div class="flex items-center gap-3">
+   <div class="w-10 h-10 rounded-lg bg-[var(--ac)] text-white font-semibold flex items-center justify-center text-sm">PTW</div>
+   <div><h1 class="hd text-lg leading-tight">Digital Permit-to-Work</h1>
+   <p class="text-xs text-[var(--mu)]">Izin Kerja &amp; Pelaporan Potensi Bahaya K3</p></div>
+  </div>
+  <div id="userBar" class="hid items-center gap-3">
+   <span class="mono text-[11px] text-[var(--mu)]" id="clock"></span>
+   <div class="text-right"><p id="userName" class="text-sm font-semibold"></p><span id="userRoleBadge" class="bd"></span></div>
+   <button id="printReportBtn" class="btn">Rekap PDF</button>
+   <button id="logoutBtn" class="btn">Logout</button>
+  </div>
+ </div>
+</header>
+
+<main class="max-w-7xl mx-auto p-5 space-y-5">
+ <section id="loginSection" class="pn max-w-md mx-auto mt-16 p-8">
+  <h2 class="hd text-2xl">Masuk ke Sistem</h2>
+  <p class="text-xs text-[var(--mu)] mb-5 leading-relaxed">worker@eptw.local · safety@eptw.local<br>password: password123</p>
+  <form id="loginForm" class="space-y-4">
+   <div><label class="l">Email</label><input id="loginEmail" type="email" required value="worker@eptw.local" class="in"/></div>
+   <div><label class="l">Password</label><input id="loginPassword" type="password" required value="password123" class="in"/></div>
+   <div id="loginError" class="hid text-xs p-2 bg-rose-50 text-rose-700 rounded"></div>
+   <button class="btn btn-y w-full py-2.5">Masuk</button>
+  </form>
+ </section>
+
+ <div id="appSection" class="hid space-y-5">
+  <div id="stats" class="grid grid-cols-2 md:grid-cols-4 gap-3"></div>
+  <nav class="flex border-b border-[var(--ln)] overflow-x-auto">
+   <button class="tab on" data-tab="permits">Izin Kerja</button>
+   <button class="tab" data-tab="hazards">Potensi Bahaya</button>
+   <button class="tab hid" data-tab="users" id="tabUsers">Manajemen Akun</button>
+  </nav>
+
+  <!-- PERMITS -->
+  <section id="tab-permits" class="grid lg:grid-cols-3 gap-5">
+   <div id="createPermitCard" class="pn p-5 hid">
+    <h2 class="hd text-base mb-3">Ajukan Izin Kerja</h2>
+    <form id="permitForm" class="space-y-3">
+     <div><label class="l">Judul Pekerjaan</label><input id="title" required class="in" placeholder="Perbaikan Panel Utama"/></div>
+     <div><label class="l">Lokasi Area</label><input id="location" required class="in" placeholder="Gudang B - Lantai 2"/></div>
+     <div class="grid grid-cols-2 gap-3">
+      <div><label class="l">Tingkat Risiko</label><select id="risk_level" class="in"><option>Low</option><option>Medium</option><option selected>High</option></select></div>
+      <div><label class="l">Berlaku s/d</label><input id="valid_until" type="datetime-local" required class="in"/></div>
+     </div>
+     <div><label class="l">Jenis Izin Kerja</label><select id="permit_type" class="in"></select></div>
+     <div><label class="l">Checklist Keselamatan (semua wajib)</label><div id="chkBox" class="text-sm space-y-1.5"></div></div>
+     <div><label class="l">Foto Bukti APD/LOTO (maks 3 MB)</label><input id="evidence_photo" type="file" accept="image/png,image/jpeg,image/webp" required class="in text-xs"/></div>
+     <div id="formMessage" class="hid text-xs p-2 rounded"></div>
+     <button class="btn btn-y w-full">Kirim Pengajuan</button>
+    </form>
+   </div>
+   <div id="permitListCard" class="pn p-5 lg:col-span-3">
+    <div class="flex flex-wrap gap-2 items-center justify-between mb-4">
+     <h2 class="hd text-base">Daftar Izin Kerja</h2>
+     <div class="flex gap-2"><input id="permitSearch" class="in !w-48" placeholder="Cari..."/>
+      <select id="permitFilter" class="in !w-36"><option value="">Semua status</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="active">Active</option><option value="closed">Closed</option><option value="expired">Expired</option><option value="revoked">Revoked</option></select>
+      <button id="refreshBtn" class="btn">Refresh</button></div>
+    </div>
+    <div id="permitList" class="space-y-3"></div>
+   </div>
+  </section>
+
+  <!-- HAZARDS -->
+  <section id="tab-hazards" class="hid grid lg:grid-cols-3 gap-5">
+   <form id="hazardForm" class="pn p-5 space-y-3 hid">
+    <h2 class="hd text-base">Lapor Temuan</h2>
+    <div><label class="l">Judul</label><input id="haz_title" required class="in"/></div>
+    <div><label class="l">Lokasi</label><input id="haz_location" required class="in"/></div>
+    <div class="grid grid-cols-2 gap-3">
+     <div><label class="l">Kategori</label><select id="haz_category" class="in"><option>Unsafe Condition</option><option>Unsafe Act</option><option>Near Miss</option></select></div>
+     <div><label class="l">Keparahan</label><select id="haz_severity" class="in"><option>Low</option><option selected>Medium</option><option>High</option><option>Critical</option></select></div>
+    </div>
+    <div><label class="l">Kronologi</label><textarea id="haz_description" rows="3" required class="in"></textarea></div>
+    <div><label class="l">Foto (opsional)</label><input id="haz_photo" type="file" accept="image/png,image/jpeg,image/webp" class="in text-xs"/></div>
+    <div id="hazardMsg" class="hid text-xs p-2 rounded"></div>
+    <button class="btn btn-y w-full">Kirim Laporan</button>
+   </form>
+   <div id="hazardCard" class="pn p-5 lg:col-span-3">
+    <div class="flex justify-between mb-4"><h2 class="hd text-base">Laporan Potensi Bahaya</h2><button id="refreshHazardsBtn" class="btn">Refresh</button></div>
+    <div id="hazardList" class="space-y-3"></div>
+   </div>
+  </section>
+
+  <!-- USERS -->
+  <section id="tab-users" class="hid pn p-5">
+   <h2 class="hd text-base mb-3">Tambah Akun (Admin)</h2>
+   <form id="createUserForm" class="grid sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+    <div><label class="l">Nama</label><input id="newUserName" required class="in"/></div>
+    <div><label class="l">Email</label><input id="newUserEmail" type="email" required class="in"/></div>
+    <div><label class="l">Role</label><select id="newUserRole" class="in"><option>worker</option><option>safety_officer</option><option>admin</option></select></div>
+    <div><label class="l">Password</label><input id="newUserPassword" type="password" minlength="6" value="password123" required class="in"/></div>
+    <button class="btn btn-y">Buat Akun</button>
+   </form>
+   <div id="userFormMsg" class="hid text-xs mt-3 p-2 rounded"></div>
+  </section>
+ </div>
+</main>
+
+<div id="modal" class="hid fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"><div class="pn w-full max-w-lg max-h-[90vh] overflow-auto p-6"><div class="flex justify-between mb-4"><h3 id="modalTitle" class="hd text-base"></h3><button id="modalClose" class="text-slate-400 text-2xl leading-none">&times;</button></div><div id="modalBody"></div></div></div>
+<div id="printArea"></div>
+<script src="./app.js"></script>
+</body>
+</html>
