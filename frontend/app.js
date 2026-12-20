@@ -13,15 +13,8 @@ const PERM = {
   safety_officer: { createPermit: 0, reviewPermit: 1, createHazard: 1, updateHazard: 1, manageUsers: 0 },
   admin:          { createPermit: 0, reviewPermit: 0, createHazard: 0, updateHazard: 0, manageUsers: 1 },
 };
-const PERMIT_TYPES = {
-  general: { label: "Umum", items: ["LOTO terpasang", "APD lengkap sesuai risiko", "Area kerja dibatasi dan diberi rambu", "Toolbox meeting telah dilakukan"] },
-  hot_work: { label: "Kerja Panas (Hot Work)", items: ["Area bebas material mudah terbakar (radius 10 m)", "APAR siap di lokasi", "Fire watch ditugaskan", "Uji gas dilakukan", "APD las / tahan api lengkap"] },
-  confined_space: { label: "Ruang Terbatas", items: ["Uji atmosfer (O2, LEL, H2S) lolos", "Ventilasi terpasang", "Standby man di luar", "Prosedur penyelamatan siap", "Isolasi energi / LOTO terpasang"] },
-  height: { label: "Kerja di Ketinggian", items: ["Full body harness terpasang", "Titik jangkar diperiksa", "Scaffold / platform bersertifikat", "Area bawah dibatasi", "Kondisi cuaca aman"] },
-  electrical: { label: "Pekerjaan Listrik", items: ["LOTO terpasang dan diverifikasi", "Tegangan nol terukur", "APD listrik lengkap", "Alat kerja terisolasi", "Petugas listrik kompeten"] },
-  excavation: { label: "Penggalian", items: ["Utilitas bawah tanah diidentifikasi", "Penahan dinding galian terpasang", "Barikade dan rambu dipasang", "Akses keluar / tangga tersedia", "APD lengkap"] },
-};
-const ACT = { created: "Diajukan", approved: "Disetujui", rejected: "Ditolak", started: "Pekerjaan dimulai", closed: "Izin ditutup", extension_requested: "Perpanjangan diminta", extension_approved: "Perpanjangan disetujui", extension_rejected: "Perpanjangan ditolak", revoked: "Izin dicabut", expired: "Kedaluwarsa", status_changed: "Status diubah", followup_updated: "Tindak lanjut diperbarui", printed: "Dokumen dicetak" };
+let PERMIT_TYPES = {}; // dimuat dari GET /permit-types
+const ACT = { created: "Diajukan", approved: "Disetujui", rejected: "Ditolak", started: "Pekerjaan dimulai", closed: "Izin ditutup", extension_requested: "Perpanjangan diminta", extension_approved: "Perpanjangan disetujui", extension_rejected: "Perpanjangan ditolak", revoked: "Izin dicabut", expired: "Kedaluwarsa", status_changed: "Status diubah", followup_updated: "Tindak lanjut diperbarui", printed: "Dokumen dicetak", reverification_required: "Verifikasi ulang diperlukan" };
 const ROLE_LABEL = { worker: "Worker", safety_officer: "Safety Officer", admin: "Admin" };
 const can = (a) => !!PERM[currentUser?.role]?.[a];
 
@@ -38,21 +31,49 @@ $("modalClose").addEventListener("click", closeModal);
 $("modal").addEventListener("click", (e) => { if (e.target.id === "modal") closeModal(); });
 const fmt = (d) => (d ? new Date(d).toLocaleString("id-ID") : "-");
 
+/* ===== Toast, menu, busy ===== */
+function toast(msg, type = "ok") {
+  const el = document.createElement("div");
+  el.className = `toast t-${type}`;
+  el.innerHTML = `<span class="ti">${type === "err" ? "!" : type === "warn" ? "i" : "✓"}</span><span>${esc(msg)}</span>`;
+  $("toasts").appendChild(el);
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 260); }, type === "err" ? 5000 : 3000);
+}
+const kebab = (items) => `<div class="relative shrink-0"><button class="kb" data-menu aria-label="Aksi">⋮</button><div class="menu hid">${items}</div></div>`;
+const mi = (act, id, label, c = "", val = "") => `<button class="mi ${c.includes("btn-r") ? "mi-r" : c.includes("btn-g") ? "mi-g" : ""}" data-act="${act}" data-id="${id}" ${val ? `data-val="${val}"` : ""}>${esc(label)}</button>`;
+let inflight = 0, askCb = null;
+const setBusy = (d) => { inflight += d; document.body.classList.toggle("busy", inflight > 0); };
+// Selama ada permintaan simpan/ubah berjalan, semua submit dan aksi diblokir (anti data ganda).
+document.addEventListener("submit", (e) => { if (inflight > 0) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-menu]");
+  document.querySelectorAll(".menu").forEach((m) => { if (!t || m !== t.nextElementSibling) m.classList.add("hid"); });
+  if (t) t.nextElementSibling.classList.toggle("hid");
+});
+$("modal").addEventListener("click", (e) => { if (e.target.closest("[data-close]")) closeModal(); });
+
 /* ===== Token & API ===== */
 const getToken = () => localStorage.getItem(TOKEN_KEY);
 const setToken = (t) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY));
 const authHeaders = (x = {}) => ({ Accept: "application/json", ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}), ...x });
 
 async function api(path, { method = "GET", json, form } = {}) {
-  const res = await fetch(API_BASE + path, {
-    method,
-    headers: authHeaders(json ? { "Content-Type": "application/json" } : {}),
-    body: json ? JSON.stringify(json) : form,
-  });
-  if (res.status === 401 && path !== "/login") { showLogin(); throw new Error("Sesi berakhir."); }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.message || `Error ${res.status}`);
-  return data;
+  const mut = method !== "GET";
+  if (mut) setBusy(1);
+  try {
+    const res = await fetch(API_BASE + path, {
+      method,
+      headers: authHeaders(json ? { "Content-Type": "application/json" } : {}),
+      body: json ? JSON.stringify(json) : form,
+    });
+    if (res.status === 401 && path !== "/login") { showLogin(); toast("Sesi berakhir, silakan masuk lagi.", "warn"); throw new Error("Sesi berakhir."); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || `Error ${res.status}`);
+    return data;
+  } catch (err) {
+    if (err instanceof TypeError) throw new Error("Tidak dapat terhubung ke server.");
+    throw err;
+  } finally { if (mut) setBusy(-1); }
 }
 
 function flash(el, text, err = false) {
@@ -103,7 +124,7 @@ function renderStats() {
 }
 
 /* ===== Session & login ===== */
-async function loadAll() { await Promise.all([fetchPermits(), fetchHazards()]); }
+async function loadAll() { await loadTypes(); await Promise.all([fetchPermits(), fetchHazards()]); }
 
 async function checkSession() {
   if (!getToken()) return showLogin();
@@ -125,7 +146,7 @@ $("loginForm").addEventListener("submit", async (e) => {
   } finally { isLoggingIn = false; btn.disabled = false; }
 });
 
-$("logoutBtn").addEventListener("click", async () => { try { await api("/logout", { method: "POST" }); } catch {} showLogin(); });
+$("logoutBtn").addEventListener("click", async () => { try { await api("/logout", { method: "POST" }); } catch {} showLogin(); toast("Anda telah keluar."); });
 
 /* ===== Izin kerja ===== */
 async function fetchPermits() {
@@ -139,7 +160,7 @@ function renderPermits() {
   const items = permits.filter((p) => (!f || effStatus(p) === f) && `${p.title} ${p.location} ${p.id}`.toLowerCase().includes(q));
   $("permitList").innerHTML = items.length ? items.map((p) => {
     const s = effStatus(p), ext = p.extension_request, extP = ext?.status === "pending", live = ["approved", "active"].includes(s);
-    const btn = (a, l, c = "") => `<button class="btn ${c}" data-act="${a}" data-id="${p.id}">${l}</button>`;
+    const btn = (a, l, c = "") => mi(a, p.id, l, c);
     let acts = "";
     if (can("createPermit")) {
       if (s === "approved") acts += btn("start", "Mulai Kerja", "btn-g");
@@ -152,7 +173,7 @@ function renderPermits() {
       if (live) acts += btn("revoke", "Cabut Izin", "btn-r");
     }
     acts += btn("log-permit", "Riwayat") + btn("print-permit", "Cetak");
-    return `<div class="card flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    return `<div class="card flex items-start justify-between gap-3">
       <div class="flex gap-3">
         ${p.evidence_photo_url ? `<a href="${esc(p.evidence_photo_url)}" target="_blank"><img src="${esc(p.evidence_photo_url)}" class="w-24 h-20 object-cover rounded-lg border border-[var(--ln)]"/></a>` : ""}
         <div>
@@ -161,54 +182,136 @@ function renderPermits() {
           <p class="text-xs text-[var(--mu)] mono">Berlaku s/d ${fmt(p.valid_until)}</p>
           ${p.status === "rejected" && p.rejection_reason ? `<p class="text-xs text-rose-600 mt-1">Ditolak: ${esc(p.rejection_reason)}</p>` : ""}
           ${p.status === "revoked" ? `<p class="text-xs text-rose-600 mt-1">Dicabut: ${esc(p.revoke_reason || "-")}</p>` : ""}
+          ${p.verification ? `<p class="text-xs text-[var(--mu)] mt-1">Diverifikasi lapangan oleh <b class="text-[var(--tx)]">${esc(p.verification.verified_by_name)}</b> · ${fmt(p.verification.verified_at)}</p>` : ""}
+          ${p.start_check ? `<p class="text-xs text-[var(--mu)]">Mulai kerja: GPS &amp; foto tercatat${p.start_check.distance_m != null ? ` (${p.start_check.distance_m} m dari lokasi)` : ""}${p.start_photo_url ? ` · <a href="${esc(p.start_photo_url)}" target="_blank" class="underline">foto</a>` : ""}</p>` : ""}
           ${p.status === "closed" && p.closing_note ? `<p class="text-xs text-[var(--mu)] mt-1">Catatan penutupan: ${esc(p.closing_note)}</p>` : ""}
           ${extP ? `<p class="text-xs text-amber-700 bg-amber-50 rounded px-2 py-1 mt-1.5 inline-block">Perpanjangan diminta s/d ${fmt(ext.valid_until)} · ${esc(ext.reason)}</p>` : ""}
         </div></div>
-      <div class="flex flex-wrap gap-2 lg:justify-end lg:max-w-xs">${acts}</div></div>`;
+      ${kebab(acts)}</div>`;
   }).join("") : `<p class="text-[var(--mu)]">Tidak ada izin kerja.</p>`;
 }
 ["permitSearch", "permitFilter"].forEach((id) => $(id).addEventListener("input", renderPermits));
 $("refreshBtn").addEventListener("click", fetchPermits);
 
-function renderChecklist() {
-  const items = PERMIT_TYPES[$("permit_type").value].items;
-  $("chkBox").innerHTML = items.map((i) => `<label class="flex gap-2 items-start"><input type="checkbox" class="chk mt-1" data-item="${esc(i)}"/> <span>${esc(i)}</span></label>`).join("");
+async function loadTypes() {
+  try { PERMIT_TYPES = (await api("/permit-types")).data || {}; } catch {}
+  $("permit_type").innerHTML = Object.entries(PERMIT_TYPES).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("");
+  renderChecklist();
 }
-$("permit_type").innerHTML = Object.entries(PERMIT_TYPES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join("");
+
+function renderChecklist() {
+  const items = PERMIT_TYPES[$("permit_type").value]?.items || [];
+  $("chkBox").innerHTML = items.map((it) => {
+    const k = esc(it.key);
+    if (it.type === "number") return `<div><label class="l">${esc(it.label)} (${esc(it.unit || "")})</label><input type="number" step="any" class="in ck" data-key="${k}" required/><p class="text-[11px] text-[var(--mu)] mt-0.5">Batas aman: ${it.min}–${it.max} ${esc(it.unit || "")}</p></div>`;
+    if (it.type === "text") return `<div><label class="l">${esc(it.label)}</label><input type="text" class="in ck" data-key="${k}" minlength="2" required/></div>`;
+    return `<label class="flex gap-2 items-start"><input type="checkbox" class="ck mt-1" data-key="${k}"/> <span>${esc(it.label)}</span></label>`;
+  }).join("");
+}
 $("permit_type").addEventListener("change", renderChecklist);
-renderChecklist();
 
 $("permitForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!can("createPermit")) return;
   const msg = (t) => { show($("formMessage"), true); flash($("formMessage"), t, true); };
   const file = $("evidence_photo").files[0];
-  const boxes = [...document.querySelectorAll("#chkBox .chk")];
   if (!file) return msg("Foto bukti wajib dipilih.");
   if (file.size > 3 * 1024 * 1024) return msg("Ukuran foto maks. 3 MB.");
-  if (!boxes.every((b) => b.checked)) return msg(`Seluruh checklist ${typeLabel($("permit_type").value)} wajib dicentang.`);
   if (new Date($("valid_until").value) <= new Date()) return msg("Masa berlaku harus di masa depan.");
+  const items = PERMIT_TYPES[$("permit_type").value]?.items || [];
+  const payload = [];
+  for (const it of items) {
+    const el = document.querySelector(`#chkBox .ck[data-key="${it.key}"]`);
+    let val = it.type === "check" ? el.checked : el.value.trim();
+    if (it.type === "check" && !val) return msg(`"${it.label}" wajib dipenuhi.`);
+    if (it.type === "text" && val.length < 2) return msg(`"${it.label}" wajib diisi.`);
+    if (it.type === "number") {
+      if (val === "" || isNaN(val)) return msg(`"${it.label}" wajib diisi angka.`);
+      val = Number(val);
+      if (val < it.min || val > it.max) return msg(`${it.label}: ${val} ${it.unit || ""} di luar batas aman (${it.min}–${it.max}). Pekerjaan tidak boleh diajukan sebelum kondisi aman.`);
+    }
+    payload.push({ key: it.key, label: it.label, type: it.type, unit: it.unit || null, value: val });
+  }
   const fd = new FormData();
   fd.append("title", $("title").value.trim()); fd.append("location", $("location").value.trim());
   fd.append("permit_type", $("permit_type").value); fd.append("risk_level", $("risk_level").value);
   fd.append("valid_until", $("valid_until").value);
-  fd.append("safety_checklist", JSON.stringify(boxes.map((b) => ({ item: b.dataset.item, checked: b.checked }))));
+  fd.append("safety_checklist", JSON.stringify(payload));
   fd.append("evidence_photo", file);
   show($("formMessage"), true);
-  try { const j = await api("/permits", { method: "POST", form: fd }); flash($("formMessage"), j.message || "Izin berhasil diajukan."); e.target.reset(); renderChecklist(); await fetchPermits(); }
+  try { const j = await api("/permits", { method: "POST", form: fd }); show($("formMessage"), false); toast(j.message || "Izin kerja berhasil diajukan."); e.target.reset(); renderChecklist(); await fetchPermits(); }
   catch (err) { flash($("formMessage"), err.message, true); }
 });
 
-async function permitAction(id, act) {
-  const ask = (t) => { const r = prompt(t); if (r === null) return null; if (r.trim().length < 3) { alert("Minimal 3 karakter."); return null; } return r.trim(); };
-  try {
-    if (act === "start") { if (!confirm("Mulai pekerjaan sekarang? Pastikan kondisi lokasi sesuai izin.")) return; await api(`/permits/${id}/start`, { method: "PATCH" }); }
-    else if (act === "close") { const n = ask("Catatan penutupan (kondisi area, peralatan dikembalikan):"); if (!n) return; await api(`/permits/${id}/close`, { method: "PATCH", json: { closing_note: n } }); }
-    else if (act === "revoke") { const r = ask("Alasan pencabutan izin:"); if (!r) return; await api(`/permits/${id}/revoke`, { method: "PATCH", json: { reason: r } }); }
-    else if (act === "ext-approve") await api(`/permits/${id}/extension/approve`, { method: "PATCH" });
-    else if (act === "ext-reject") { const r = ask("Alasan penolakan perpanjangan:"); if (!r) return; await api(`/permits/${id}/extension/reject`, { method: "PATCH", json: { reason: r } }); }
-    await fetchPermits();
-  } catch (err) { alert(err.message); }
+function openVerify(id) {
+  const p = permits.find((x) => x.id == id); if (!p) return;
+  const items = PERMIT_TYPES[p.permit_type || "general"]?.items || [];
+  const declared = (k) => { const c = (p.safety_checklist || []).find((x) => x.key === k); return c ? (c.type === "check" ? "Dinyatakan siap" : `${esc(c.value)} ${esc(c.unit || "")}`) : "-"; };
+  openModal(`Verifikasi Lapangan ${docNo("PTW", p)}`, `<form id="verForm" data-id="${id}" class="space-y-3">
+    <p class="text-xs text-[var(--mu)]">Periksa langsung di lokasi. Setiap butir harus Anda verifikasi sendiri; untuk butir terukur, masukkan hasil ukur Anda.</p>
+    <div class="space-y-2">${items.map((it) => `<div class="border border-[var(--ln)] rounded-lg p-2.5 text-sm">
+      <p class="font-medium">${esc(it.label)}</p><p class="text-xs text-[var(--mu)]">Pernyataan pemohon: ${declared(it.key)}</p>
+      ${it.type === "number" ? `<input type="number" step="any" data-vk="${esc(it.key)}" required class="in mt-1.5" placeholder="Hasil ukur Anda (${esc(it.unit || "")}), batas ${it.min}–${it.max}"/>` : ""}
+      <label class="flex gap-2 mt-1.5 text-xs"><input type="checkbox" data-vok="${esc(it.key)}" required/> Terverifikasi di lokasi</label></div>`).join("")}</div>
+    <div><label class="l">Catatan pemeriksaan</label><textarea name="note" rows="2" required minlength="3" class="in"></textarea></div>
+    <div class="msg hid"></div><button class="btn btn-g w-full">Setujui Izin</button></form>`);
+}
+async function submitVerify(f, id) {
+  const items = {};
+  f.querySelectorAll("[data-vok]").forEach((c) => { items[c.dataset.vok] = { ok: c.checked }; });
+  f.querySelectorAll("[data-vk]").forEach((i) => { items[i.dataset.vk].value = i.value; });
+  await api(`/permits/${id}/approve`, { method: "PATCH", json: { verification: { note: f.note.value.trim(), items } } });
+  closeModal(); toast("Izin disetujui setelah verifikasi lapangan."); await fetchPermits();
+}
+
+function openStart(id) {
+  const p = permits.find((x) => x.id == id);
+  openModal(`Mulai Kerja ${docNo("PTW", p || { id })}`, `<form id="stForm" data-id="${id}" class="space-y-3">
+    <p class="text-xs text-[var(--mu)]">Verifikasi ulang kondisi lokasi sebelum mulai. Ambil foto langsung dari kamera; lokasi GPS Anda akan dicatat.</p>
+    <div><label class="l">Foto kondisi lokasi saat ini</label><input name="start_photo" type="file" accept="image/*" capture="environment" required class="in text-xs"/></div>
+    <div><button type="button" class="btn" data-act="get-gps">Ambil lokasi GPS</button><span id="gpsInfo" class="text-xs text-[var(--mu)] ml-2">Belum diambil</span></div>
+    <input type="hidden" name="latitude"/><input type="hidden" name="longitude"/>
+    <label class="flex gap-2 text-xs items-start"><input type="checkbox" required/> Saya menyatakan kondisi lokasi sesuai izin dan seluruh syarat keselamatan terpenuhi saat ini.</label>
+    <div class="msg hid"></div><button class="btn btn-g w-full">Mulai Kerja</button></form>`);
+}
+function getGps() {
+  const info = $("gpsInfo"), f = $("stForm");
+  if (!navigator.geolocation) { info.textContent = "Perangkat tidak mendukung GPS."; return; }
+  info.textContent = "Mengambil lokasi...";
+  navigator.geolocation.getCurrentPosition(
+    (pos) => { f.latitude.value = pos.coords.latitude; f.longitude.value = pos.coords.longitude; info.textContent = `Lokasi didapat (akurasi ±${Math.round(pos.coords.accuracy)} m)`; },
+    () => { info.textContent = "Gagal mengambil lokasi. Izinkan akses lokasi di browser."; },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+}
+async function submitStart(f, id) {
+  if (!f.latitude.value) throw new Error("Ambil lokasi GPS terlebih dahulu.");
+  const fd = new FormData();
+  fd.append("latitude", f.latitude.value); fd.append("longitude", f.longitude.value); fd.append("start_photo", f.start_photo.files[0]);
+  await api(`/permits/${id}/start`, { method: "POST", form: fd });
+  closeModal(); toast("Pekerjaan dimulai. Foto dan lokasi tercatat."); await fetchPermits();
+}
+
+function openAsk({ title, desc, label, btn, danger, run }) {
+  askCb = run;
+  openModal(title, `<form id="rsForm" class="space-y-3"><p class="text-sm text-[var(--mu)]">${esc(desc || "")}</p>
+    ${label ? `<div><label class="l">${esc(label)}</label><textarea name="reason" rows="3" required minlength="3" maxlength="500" class="in" placeholder="Tulis di sini..."></textarea></div>` : ""}
+    <div class="msg hid"></div>
+    <div class="flex gap-2 justify-end"><button type="button" class="btn" data-close>Batal</button><button class="btn ${danger ? "btn-r" : "btn-y"}">${esc(btn)}</button></div></form>`);
+}
+function rejectPermit(id) {
+  openAsk({ title: "Tolak Izin Kerja", desc: "Alasan penolakan akan terlihat oleh pemohon.", label: "Alasan penolakan", btn: "Tolak Izin", danger: 1,
+    run: async (t) => { await api(`/permits/${id}/reject`, { method: "PATCH", json: { rejection_reason: t } }); toast("Izin kerja ditolak."); await fetchPermits(); } });
+}
+function permitAction(id, act) {
+  const done = async (m) => { toast(m); await fetchPermits(); };
+  if (act === "close") openAsk({ title: "Tutup Izin Kerja", desc: "Pastikan pekerjaan selesai dan area dikembalikan dalam kondisi aman.", label: "Catatan penutupan", btn: "Tutup Izin",
+    run: async (t) => { await api(`/permits/${id}/close`, { method: "PATCH", json: { closing_note: t } }); await done("Izin kerja ditutup."); } });
+  else if (act === "revoke") openAsk({ title: "Cabut Izin Kerja", desc: "Pekerjaan harus dihentikan segera. Alasan tercatat di riwayat.", label: "Alasan pencabutan", btn: "Cabut Izin", danger: 1,
+    run: async (t) => { await api(`/permits/${id}/revoke`, { method: "PATCH", json: { reason: t } }); await done("Izin kerja dicabut."); } });
+  else if (act === "ext-reject") openAsk({ title: "Tolak Perpanjangan", desc: "Izin tetap berlaku sampai waktu semula.", label: "Alasan penolakan", btn: "Tolak Perpanjangan", danger: 1,
+    run: async (t) => { await api(`/permits/${id}/extension/reject`, { method: "PATCH", json: { reason: t } }); await done("Perpanjangan ditolak."); } });
+  else if (act === "ext-approve") openAsk({ title: "Setujui Perpanjangan", desc: "Masa berlaku izin akan diperbarui sesuai permintaan pemohon.", btn: "Setujui",
+    run: async () => { await api(`/permits/${id}/extension/approve`, { method: "PATCH" }); await done("Perpanjangan disetujui."); } });
 }
 
 function openExtend(id) {
@@ -220,19 +323,6 @@ function openExtend(id) {
     <div class="msg hid"></div><button class="btn btn-y w-full">Kirim Permintaan</button></form>`);
 }
 
-async function reviewPermit(id, action) {
-  if (!can("reviewPermit")) return;
-  try {
-    if (action === "approve") await api(`/permits/${id}/approve`, { method: "PATCH" });
-    else {
-      const r = prompt("Masukkan alasan penolakan izin kerja:");
-      if (r === null) return;
-      if (r.trim().length < 3) return alert("Alasan minimal 3 karakter.");
-      await api(`/permits/${id}/reject`, { method: "PATCH", json: { rejection_reason: r.trim() } });
-    }
-    await fetchPermits();
-  } catch (err) { alert(err.message); }
-}
 
 /* ===== Potensi bahaya ===== */
 async function fetchHazards() {
@@ -245,7 +335,8 @@ function renderHazards() {
   const today = new Date(); today.setHours(0, 0, 0, 0);
   $("hazardList").innerHTML = hazards.length ? hazards.map((h) => {
     const late = h.due_date && h.status !== "resolved" && new Date(h.due_date) < today;
-    return `<div class="card flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+    const hz = (can("updateHazard") ? mi("hz-followup", h.id, "Tindak lanjut", "btn-g") + ["open", "in_progress", "resolved"].filter((s) => s !== h.status).map((s) => mi("hz-set", h.id, `Ubah status: ${s.replace("_", " ")}`, "", s)).join("") : "") + mi("log-hazard", h.id, "Riwayat") + mi("print-hazard", h.id, "Cetak");
+    return `<div class="card flex items-start justify-between gap-3">
       <div class="flex gap-3">
         ${h.photo_url ? `<a href="${esc(h.photo_url)}" target="_blank"><img src="${esc(h.photo_url)}" class="w-24 h-20 object-cover rounded-lg border border-[var(--ln)]"/></a>` : ""}
         <div>
@@ -258,11 +349,7 @@ function renderHazards() {
             <p><b>Tindakan korektif:</b> ${esc(h.corrective_action || "-")}</p>
             ${h.after_photo_url ? `<a href="${esc(h.after_photo_url)}" target="_blank"><img src="${esc(h.after_photo_url)}" class="w-24 h-16 object-cover rounded border border-[var(--ln)] mt-1"/></a><p class="text-[10px] text-[var(--mu)]">Foto sesudah perbaikan</p>` : ""}</div>` : ""}
         </div></div>
-      <div class="flex flex-wrap gap-2 lg:justify-end">
-        ${can("updateHazard") ? `<button class="btn btn-g" data-act="hz-followup" data-id="${h.id}">Tindak Lanjut</button>
-        <select class="in !w-auto text-xs" data-act="hz-status" data-id="${h.id}">${["open", "in_progress", "resolved"].map((s) => `<option value="${s}" ${h.status === s ? "selected" : ""}>${s.replace("_", " ")}</option>`).join("")}</select>` : ""}
-        <button class="btn" data-act="log-hazard" data-id="${h.id}">Riwayat</button><button class="btn" data-act="print-hazard" data-id="${h.id}">Cetak</button>
-      </div></div>`;
+      ${kebab(hz)}</div>`;
   }).join("") : `<p class="text-[var(--mu)]">Belum ada laporan.</p>`;
 }
 $("refreshHazardsBtn").addEventListener("click", fetchHazards);
@@ -275,7 +362,7 @@ $("hazardForm").addEventListener("submit", async (e) => {
     .forEach(([k, id]) => fd.append(k, $(id).value.trim()));
   const ph = $("haz_photo").files[0]; if (ph) fd.append("photo", ph);
   show($("hazardMsg"), true);
-  try { const j = await api("/hazards", { method: "POST", form: fd }); flash($("hazardMsg"), j.message || "Laporan terkirim."); e.target.reset(); await fetchHazards(); }
+  try { const j = await api("/hazards", { method: "POST", form: fd }); show($("hazardMsg"), false); toast(j.message || "Laporan bahaya berhasil dikirim."); e.target.reset(); await fetchHazards(); }
   catch (err) { flash($("hazardMsg"), err.message, true); }
 });
 
@@ -283,11 +370,11 @@ async function setHazardStatus(id, status) {
   if (!can("updateHazard")) return;
   const h = hazards.find((x) => x.id == id);
   if (status === "resolved" && !(h?.corrective_action && h?.after_photo_url)) {
-    alert("Status Resolved memerlukan tindakan korektif dan foto sesudah perbaikan.");
-    renderHazards(); return openFollowup(id, "resolved");
+    toast("Resolved memerlukan tindakan korektif dan foto sesudah perbaikan.", "warn");
+    return openFollowup(id, "resolved");
   }
-  try { await api(`/hazards/${id}/status`, { method: "PATCH", json: { status } }); await fetchHazards(); }
-  catch (err) { alert(err.message); fetchHazards(); }
+  try { await api(`/hazards/${id}/status`, { method: "PATCH", json: { status } }); toast("Status laporan diperbarui."); await fetchHazards(); }
+  catch (err) { toast(err.message, "err"); }
 }
 
 function openFollowup(id, status) {
@@ -316,21 +403,24 @@ async function openLogs(kind, id) {
 }
 
 document.addEventListener("submit", async (e) => {
-  const f = e.target; if (!["extForm", "fuForm"].includes(f.id)) return;
+  const f = e.target; if (!["extForm", "fuForm", "verForm", "stForm", "rsForm"].includes(f.id)) return;
   e.preventDefault();
   const msg = f.querySelector(".msg"), id = f.dataset.id;
   try {
-    if (f.id === "extForm") {
+    if (f.id === "rsForm") { await askCb(f.reason ? f.reason.value.trim() : ""); closeModal(); }
+    else if (f.id === "verForm") await submitVerify(f, id);
+    else if (f.id === "stForm") await submitStart(f, id);
+    else if (f.id === "extForm") {
       if (new Date(f.valid_until.value) <= new Date()) throw new Error("Waktu perpanjangan harus di masa depan.");
       await api(`/permits/${id}/extend`, { method: "POST", json: { valid_until: f.valid_until.value, reason: f.reason.value.trim() } });
-      closeModal(); await fetchPermits();
+      closeModal(); toast("Permintaan perpanjangan terkirim."); await fetchPermits();
     } else {
       const h = hazards.find((x) => x.id == id), fd = new FormData(f), newPhoto = f.after_photo.files[0];
       if (fd.get("status") === "resolved" && (!fd.get("corrective_action").trim() || !(newPhoto || h?.after_photo_url)))
         throw new Error("Resolved wajib berisi tindakan korektif dan foto sesudah perbaikan.");
       if (!newPhoto) fd.delete("after_photo");
       await api(`/hazards/${id}/followup`, { method: "POST", form: fd });
-      closeModal(); await fetchHazards();
+      closeModal(); toast("Tindak lanjut disimpan."); await fetchHazards();
     }
   } catch (err) { msg.className = "msg text-xs p-2 rounded bg-rose-50 text-rose-700"; msg.textContent = err.message; }
 });
@@ -342,7 +432,7 @@ $("createUserForm").addEventListener("submit", async (e) => {
   show($("userFormMsg"), true);
   try {
     const j = await api("/users", { method: "POST", json: { name: $("newUserName").value.trim(), email: $("newUserEmail").value.trim(), role: $("newUserRole").value, password: $("newUserPassword").value } });
-    flash($("userFormMsg"), `Akun ${j.data.email} (${j.data.role}) berhasil dibuat.`);
+    show($("userFormMsg"), false); toast(`Akun ${j.data.email} (${j.data.role}) berhasil dibuat.`);
     e.target.reset(); $("newUserPassword").value = "password123";
   } catch (err) { flash($("userFormMsg"), err.message, true); }
 });
@@ -374,13 +464,14 @@ function doPrint(html) { $("printArea").innerHTML = html; window.print(); }
 function printPermit(id) {
   const p = permits.find((x) => x.id == id); if (!p) return;
   api(`/permits/${id}/logs`, { method: "POST", json: { action: "printed" } }).catch(() => {});
-  const chk = parseChecklist(p).map((c) => `<tr><td>${esc(c.item)}</td><td style="width:90px;text-align:center">${c.checked ? "☑ Ya" : "☐ Tidak"}</td></tr>`).join("") || `<tr><td colspan="2">-</td></tr>`;
+  const chk = parseChecklist(p).map((c) => `<tr><td>${esc(c.label || c.item)}</td><td style="width:170px;text-align:center">${c.type === "number" ? `${esc(c.value)} ${esc(c.unit || "")}` : c.type === "text" ? esc(c.value) : (c.value ?? c.checked) ? "☑ Ya" : "☐ Tidak"}</td></tr>`).join("") || `<tr><td colspan="2">-</td></tr>`;
   const stamp = { approved: "DISETUJUI", active: "AKTIF / SEDANG DIKERJAKAN", closed: "DITUTUP", revoked: "DICABUT", expired: "KEDALUWARSA", rejected: "DITOLAK", pending: "MENUNGGU PERSETUJUAN" }[effStatus(p)] || p.status;
   doPrint(`${kop("SURAT IZIN KERJA (PERMIT TO WORK)", docNo("PTW", p))}
     <table class="d">${row("Jenis Izin", esc(typeLabel(p.permit_type)))}${row("Jenis Pekerjaan", esc(p.title))}${row("Lokasi Area", esc(p.location))}${row("Pemohon", esc(applicant(p)))}
     ${row("Tingkat Risiko", `<b>${esc(p.risk_level)}</b>`)}${row("Berlaku Sampai", fmt(p.valid_until))}${row("Tanggal Pengajuan", fmt(p.created_at))}
     ${row("Status", `<b>${stamp}</b>`)}${p.status === "rejected" ? row("Alasan Penolakan", esc(p.rejection_reason)) : ""}${p.status === "revoked" ? row("Alasan Pencabutan", esc(p.revoke_reason)) : ""}${p.closing_note ? row("Catatan Penutupan", esc(p.closing_note)) : ""}</table>
     <b>Checklist Keselamatan</b><table class="d">${chk}</table>
+    ${p.verification ? `<b>Verifikasi Lapangan Safety Officer</b><table class="d">${row("Diverifikasi oleh", esc(p.verification.verified_by_name))}${row("Waktu verifikasi", fmt(p.verification.verified_at))}${row("Catatan pemeriksaan", esc(p.verification.note))}${p.start_check ? row("Verifikasi saat mulai kerja", `${fmt(p.start_check.at)} · GPS ${esc(p.start_check.lat)}, ${esc(p.start_check.lng)}`) : ""}</table>` : ""}
     ${p.evidence_photo_url ? `<b>Foto Bukti APD / LOTO</b><br><img src="${esc(p.evidence_photo_url)}" style="max-width:260px;max-height:190px;border:1px solid #000;margin:6px 0"/>` : ""}
     <p style="font-size:10pt">Pemegang izin wajib mematuhi seluruh prosedur K3, menggunakan APD, dan menghentikan pekerjaan bila terjadi kondisi tidak aman.</p>
     ${sign(["Pemohon", applicant(p)], ["Safety Officer", p.approver?.name || p.reviewer?.name || "........................"], ["Mengetahui, Manajer HSE", "........................"])}${printedNote()}`);
@@ -412,15 +503,20 @@ $("printReportBtn").addEventListener("click", printSummary);
 /* ===== Event delegation ===== */
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]"); if (!b || b.tagName === "SELECT") return;
+  if (inflight > 0) return;
   const { act, id } = b.dataset;
-  if (act === "approve" || act === "reject") reviewPermit(id, act);
+  if (act === "approve") openVerify(id);
+  else if (act === "reject") rejectPermit(id);
   else if (act === "extend") openExtend(id);
-  else if (["start", "close", "revoke", "ext-approve", "ext-reject"].includes(act)) permitAction(id, act);
+  else if (act === "start") openStart(id);
+  else if (["close", "revoke", "ext-approve", "ext-reject"].includes(act)) permitAction(id, act);
   else if (act === "print-permit") printPermit(id);
   else if (act === "print-hazard") printHazard(id);
   else if (act === "log-permit") openLogs("permit", id);
   else if (act === "log-hazard") openLogs("hazard", id);
   else if (act === "hz-followup") openFollowup(id);
+  else if (act === "get-gps") getGps();
+  else if (act === "hz-set") setHazardStatus(id, b.dataset.val);
 });
 document.addEventListener("change", (e) => { if (e.target.dataset?.act === "hz-status") setHazardStatus(e.target.dataset.id, e.target.value); });
 

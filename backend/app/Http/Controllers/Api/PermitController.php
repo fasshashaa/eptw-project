@@ -50,17 +50,15 @@ class PermitController extends Controller
             'evidence_photo' => 'required|image|mimes:png,jpg,jpeg,webp|max:3072',
         ]);
 
-        // Validasi checklist di server: semua butir jenis izin wajib ada dan tercentang.
-        $sent = collect(json_decode($v['safety_checklist'], true) ?: [])->filter(fn ($c) => ! empty($c['checked']))->pluck('item')->all();
-        $missing = array_diff($types[$v['permit_type']], $sent);
-        if ($missing) throw ValidationException::withMessages(['safety_checklist' => 'Checklist belum lengkap: ' . implode(', ', $missing)]);
+        // Validasi checklist di server: tiap butir wajib terpenuhi; nilai terukur harus dalam batas aman.
+        $checklist = $this->validateChecklist($types[$v['permit_type']]['items'], json_decode($v['safety_checklist'], true) ?: []);
 
-        $permit = DB::transaction(function () use ($r, $v) {
+        $permit = DB::transaction(function () use ($r, $v, $checklist) {
             $p = Permit::create([
                 'user_id' => $r->user()->id,
                 'title' => $v['title'], 'location' => $v['location'], 'permit_type' => $v['permit_type'],
                 'risk_level' => $v['risk_level'], 'valid_until' => $v['valid_until'],
-                'safety_checklist' => json_decode($v['safety_checklist'], true),
+                'safety_checklist' => $checklist,
                 'evidence_photo_path' => $r->file('evidence_photo')->store('evidence', 'public'),
                 'status' => 'pending',
             ]);
@@ -71,10 +69,107 @@ class PermitController extends Controller
         return response()->json(['message' => 'Izin kerja berhasil diajukan.', 'data' => $this->load($permit)], 201);
     }
 
-    public function approve(Permit $permit)
+    public function types()
+    {
+        return response()->json(['data' => config('ptw.types')]);
+    }
+
+    private function validateChecklist(array $items, array $sent): array
+    {
+        $by = collect($sent)->keyBy('key');
+        $out = [];
+        $err = [];
+        foreach ($items as $it) {
+            $val = ($by->get($it['key']) ?? [])['value'] ?? null;
+            if ($it['type'] === 'check') {
+                if ($val !== true) $err[] = "\"{$it['label']}\" wajib dipenuhi.";
+                $val = true;
+            } elseif ($it['type'] === 'number') {
+                if (! is_numeric($val)) $err[] = "\"{$it['label']}\" wajib diisi angka.";
+                elseif ($val < $it['min'] || $val > $it['max']) $err[] = "{$it['label']}: {$val} {$it['unit']} di luar batas aman ({$it['min']}-{$it['max']}). Pekerjaan tidak boleh diajukan.";
+                else $val = 0 + $val;
+            } else {
+                $val = trim((string) $val);
+                if (mb_strlen($val) < 2) $err[] = "\"{$it['label']}\" wajib diisi.";
+            }
+            $out[] = ['key' => $it['key'], 'label' => $it['label'], 'type' => $it['type'], 'unit' => $it['unit'] ?? null, 'value' => $val];
+        }
+        if ($err) throw ValidationException::withMessages(['safety_checklist' => implode(' ', $err)]);
+        return $out;
+    }
+
+    public function approve(Request $r, Permit $permit)
     {
         abort_if($permit->valid_until->isPast(), 422, 'Masa berlaku izin sudah lewat.');
-        return response()->json(['data' => $this->move($permit, ['pending'], ['status' => 'approved', 'approved_by' => auth()->id()], 'approved')]);
+        abort_if($permit->user_id === $r->user()->id, 403, 'Anda tidak dapat memverifikasi izin yang Anda ajukan sendiri.');
+        $v = $r->validate([
+            'verification' => 'required|array',
+            'verification.note' => 'required|string|min:3|max:1000',
+            'verification.items' => 'required|array',
+        ]);
+
+        $items = config("ptw.types.{$permit->permit_type}.items") ?? config('ptw.types.general.items');
+        $sent = $v['verification']['items'];
+        $out = [];
+        $err = [];
+        foreach ($items as $it) {
+            $s = $sent[$it['key']] ?? [];
+            if (empty($s['ok'])) { $err[] = "\"{$it['label']}\" belum diverifikasi di lokasi."; continue; }
+            $row = ['ok' => true];
+            if ($it['type'] === 'number') {
+                $m = $s['value'] ?? null;
+                if (! is_numeric($m)) { $err[] = "Hasil ukur \"{$it['label']}\" wajib diisi."; continue; }
+                if ($m < $it['min'] || $m > $it['max']) { $err[] = "Hasil ukur {$it['label']} ({$m} {$it['unit']}) di luar batas aman. Tolak izin ini."; continue; }
+                $row['value'] = 0 + $m;
+            }
+            $out[$it['key']] = $row;
+        }
+        if ($err) throw ValidationException::withMessages(['verification' => implode(' ', $err)]);
+
+        $ver = ['verified_by' => $r->user()->id, 'verified_by_name' => $r->user()->name, 'verified_at' => now()->toDateTimeString(),
+                'note' => $v['verification']['note'], 'items' => $out];
+
+        return response()->json(['data' => $this->move($permit, ['pending'],
+            ['status' => 'approved', 'approved_by' => $r->user()->id, 'verification' => $ver], 'approved', 'Diverifikasi di lokasi: ' . $v['verification']['note'])]);
+    }
+
+    private function distanceM(float $lat1, float $lng1, float $lat2, float $lng2): float
+    {
+        $a = sin(deg2rad($lat2 - $lat1) / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin(deg2rad($lng2 - $lng1) / 2) ** 2;
+        return 6371000 * 2 * asin(min(1, sqrt($a)));
+    }
+
+    public function start(Request $r, Permit $permit)
+    {
+        $this->ownerOnly($r, $permit);
+        abort_if($permit->valid_until->isPast(), 422, 'Masa berlaku izin sudah lewat.');
+        $v = $r->validate([
+            'latitude' => 'required|numeric|between:-90,90',
+            'longitude' => 'required|numeric|between:-180,180',
+            'start_photo' => 'required|image|mimes:png,jpg,jpeg,webp|max:3072',
+        ]);
+
+        // Persetujuan yang terlalu lama tidak otomatis berlaku: kembali ke pending untuk diverifikasi ulang.
+        $hours = config('ptw.start_window_hours');
+        $at = $permit->verification['verified_at'] ?? null;
+        if ($hours && $permit->status === 'approved' && $at && \Carbon\Carbon::parse($at)->addHours($hours)->isPast()) {
+            $permit->update(['status' => 'pending', 'verification' => null]);
+            $permit->logActivity('reverification_required', "Persetujuan lebih dari {$hours} jam sebelum dimulai.");
+            return response()->json(['message' => "Persetujuan sudah lebih dari {$hours} jam. Izin dikembalikan ke Pending untuk diverifikasi ulang Safety Officer."], 422);
+        }
+
+        $dist = null;
+        $site = config('ptw.site');
+        if ($site['lat'] !== null && $site['lng'] !== null) {
+            $dist = (int) round($this->distanceM((float) $v['latitude'], (float) $v['longitude'], (float) $site['lat'], (float) $site['lng']));
+            abort_if($dist > $site['radius_m'], 422, "Anda berada {$dist} m dari lokasi kerja (maksimal {$site['radius_m']} m). Mulai kerja hanya bisa dilakukan di lokasi.");
+        }
+
+        $check = ['lat' => (float) $v['latitude'], 'lng' => (float) $v['longitude'], 'distance_m' => $dist, 'at' => now()->toDateTimeString(),
+                  'photo_path' => $r->file('start_photo')->store('start-checks', 'public')];
+
+        return response()->json(['data' => $this->move($permit, ['approved'], ['status' => 'active', 'started_at' => now(), 'start_check' => $check], 'started',
+            $dist !== null ? "GPS terverifikasi ({$dist} m dari lokasi)" : 'GPS dan foto tercatat')]);
     }
 
     public function reject(Request $r, Permit $permit)
@@ -83,12 +178,6 @@ class PermitController extends Controller
         return response()->json(['data' => $this->move($permit, ['pending'], ['status' => 'rejected', 'rejection_reason' => $v['rejection_reason']], 'rejected', $v['rejection_reason'])]);
     }
 
-    public function start(Request $r, Permit $permit)
-    {
-        $this->ownerOnly($r, $permit);
-        abort_if($permit->valid_until->isPast(), 422, 'Masa berlaku izin sudah lewat.');
-        return response()->json(['data' => $this->move($permit, ['approved'], ['status' => 'active', 'started_at' => now()], 'started')]);
-    }
 
     public function close(Request $r, Permit $permit)
     {

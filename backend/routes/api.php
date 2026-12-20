@@ -27,13 +27,15 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/hazards', [HazardReportController::class, 'store']);
     Route::patch('/hazards/{hazard}/status', [HazardReportController::class, 'updateStatus']);
 
+    Route::get('/permit-types', [PermitController::class, 'types']);
+
 // ---- Izin kerja ----
 Route::get('/permits', [PermitController::class, 'index']);
 Route::post('/permits', [PermitController::class, 'store'])->middleware('role:worker');
 Route::patch('/permits/{permit}/approve', [PermitController::class, 'approve'])->middleware('role:safety_officer');
 Route::patch('/permits/{permit}/reject', [PermitController::class, 'reject'])->middleware('role:safety_officer');
 Route::patch('/permits/{permit}/revoke', [PermitController::class, 'revoke'])->middleware('role:safety_officer');
-Route::patch('/permits/{permit}/start', [PermitController::class, 'start'])->middleware('role:worker');
+Route::post('/permits/{permit}/start', [PermitController::class, 'start'])->middleware('role:worker');
 Route::patch('/permits/{permit}/close', [PermitController::class, 'close'])->middleware('role:worker');
 Route::post('/permits/{permit}/extend', [PermitController::class, 'extend'])->middleware('role:worker');
 Route::patch('/permits/{permit}/extension/approve', [PermitController::class, 'approveExtension'])->middleware('role:safety_officer');
